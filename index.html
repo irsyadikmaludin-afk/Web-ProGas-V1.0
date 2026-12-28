@@ -1,0 +1,106 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Monitor ESP32-S3</title>
+<style>
+:root{--bg:#f2f4f9;--card:#fff;--tx:#172033;--mut:#6b7690;--ac:#3457d5;--ok:#14845a;--bad:#c62b3d;--line:#dde2ee;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0b1020;--card:#161d35;--tx:#e8eefc;--mut:#8d9ac0;--ac:#5b7cfa;--ok:#1f9d6b;--bad:#e0455a;--line:#2a3354;color-scheme:dark}}
+*{box-sizing:border-box;margin:0}body{font:15px system-ui;background:var(--bg);color:var(--tx);padding:14px;max-width:900px;margin:auto}
+.g{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));margin-bottom:10px}
+.c,details{background:var(--card);border-radius:16px;padding:14px}.c b{display:block;font-size:22px}small,.m{color:var(--mut)}
+#banner{padding:16px;border-radius:16px;background:var(--mut);color:#fff;font-weight:700;font-size:20px;margin-bottom:10px}
+#banner.ok{background:var(--ok)}#banner.bad{background:var(--bad)}
+button,input,select{font:inherit;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--tx);padding:9px 12px}
+button{cursor:pointer;font-weight:600}.on{background:var(--ac);color:#fff;border-color:var(--ac)}
+nav{display:flex;gap:8px;margin-bottom:10px;overflow-x:auto}
+.bar{height:6px;background:var(--line);border-radius:3px;margin:4px 0 8px}.bar i{display:block;height:100%;border-radius:3px;background:var(--ac)}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line)}
+.row input{width:110px}details{margin-bottom:8px}summary{font-weight:700;cursor:pointer}
+canvas{width:100%;height:160px}#login{max-width:380px;margin:30px auto;display:grid;gap:10px}[hidden]{display:none!important}
+</style></head><body>
+<div id="login" class="c"><h2>Monitor ESP32-S3</h2>
+<input id="host" placeholder="Host broker (tanpa https://)" value="edf342f2.aka.ap-southeast-1.emqxsl.com"><input id="user" placeholder="Username MQTT">
+<input id="pass" type="password" placeholder="Password MQTT"><input id="dev" value="monitor1" placeholder="Device ID">
+<label><input type="checkbox" id="keep"> Ingat di perangkat ini</label><button class="on" id="go">Hubungkan</button></div>
+<main id="app" hidden>
+<div id="banner">Menghubungkan...</div><p class="m" id="info"></p>
+<nav><button data-t="home" class="on">Dashboard</button><button data-t="graf">Grafik</button><button data-t="set">Pengaturan</button><button data-t="sys">Perangkat</button><button id="out">Keluar</button></nav>
+<section id="home"><div class="g" id="sens"></div><div class="g" id="ctl"></div></section>
+<section id="graf" hidden></section><section id="set" hidden></section><section id="sys" hidden></section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.4/dist/mqtt.min.js"></script>
+<script>
+const $=i=>document.getElementById(i), KEY='monitor-login';
+let cl,base,D,seen=0,online=false,hist=[],log=[],lastEv='';
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const send=m=>{if(cl&&cl.connected&&online)cl.publish(base+'cmd',m,{qos:1,retain:false});else alert('Alat sedang offline')};
+function start(c){
+  $('login').hidden=true;$('app').hidden=false;base='monitor/'+c.dev+'/';
+  cl=mqtt.connect('wss://'+c.host+':8084/mqtt',{username:c.user,password:c.pass,clientId:'web-'+Math.random().toString(16).slice(2),reconnectPeriod:4000});
+  cl.on('connect',()=>{cl.subscribe(base+'#',()=>{ping();setTimeout(()=>{if(online)send('hello')},1500)});head()});
+  cl.on('close',head);cl.on('error',e=>{$('info').textContent='Gagal: '+e.message});
+  cl.on('message',(t,p,pk)=>{const s=String(p),k=t.slice(base.length);
+    if(k==='status'){online=s==='online';head()}
+    if(k==='cfg')settings(JSON.parse(s));
+    if(k==='tele'){D=JSON.parse(s);if(!pk.retain){seen=Date.now();record()}render();head()}});
+}
+function ping(){if(cl&&cl.connected&&online&&!document.hidden)cl.publish(base+'cmd','ping')}
+setInterval(ping,20000);setInterval(()=>{if(cl)head()},3000);
+function head(){
+  const fresh=online&&seen&&Date.now()-seen<50000, b=$('banner');
+  b.textContent=!cl.connected?'Menghubungkan ke broker...':!online?'Alat OFFLINE':!fresh?'Menunggu data baru...':D.ev;
+  b.className=fresh?((D.gl||D.fl||D.hl||D.ev==='GANGGUAN')?'bad':'ok'):'';
+  $('info').textContent=seen?'Data terakhir '+new Date(seen).toLocaleTimeString('id-ID'):'';
+}
+function record(){
+  hist.push([Math.max(...D.gas),Math.max(...D.api),Math.max(...D.t.filter(x=>x!=null),0)]);if(hist.length>200)hist.shift();
+  if(D.ev!==lastEv){log.unshift(new Date().toLocaleTimeString('id-ID')+'  '+D.ev);log.length=Math.min(log.length,30);
+    if((D.gl||D.fl||D.hl)&&window.Notification&&Notification.permission==='granted')new Notification('Monitor: '+D.ev);lastEv=D.ev}
+}
+function card(title,value,frac,note){const c=el('div',null,'c');c.append(el('small',title),el('b',value));
+  if(frac!=null){const bar=el('div',null,'bar'),i=el('i');i.style.width=Math.max(0,Math.min(1,frac))*100+'%';bar.append(i);c.append(bar)}
+  if(note)c.append(el('small',note));return c}
+function btn(text,on,fn){const b=el('button',text,on?'on':'');b.onclick=fn;return b}
+function render(){
+  const s=$('sens');s.replaceChildren();
+  D.gas.forEach((v,i)=>s.append(card('Gas '+(i+1),v<0?'--':v,v/D.lg[i],'batas '+D.lg[i])));
+  D.api.forEach((v,i)=>s.append(card('Api '+(i+1),v<0?'--':v,v/26400,(D.as>>i&1)?'PERNAH TERDETEKSI':'batas '+D.la[i])));
+  ['Suhu dalam','Suhu luar','NTC1','NTC2','NTC3'].forEach((n,i)=>{const v=D.t[i];s.append(card(n,v==null?'--':v+' °C',v/D.lt[i],i<2&&D.h[i]!=null?'RH '+D.h[i]+'%':'batas '+D.lt[i]+' °C'))});
+  const c=$('ctl');c.replaceChildren();
+  ['CH1 Valve','CH2 Alarm','CH3 Pintu','CH4 Cadangan'].forEach((n,i)=>{const box=card(n,D.relay[i]?'AKTIF':'mati');
+    if(i===2&&D.left)box.append(el('small','terkunci lagi dalam '+D.left+' dtk '));
+    box.append(btn(D.man[i]?'Matikan manual':'Nyalakan',D.man[i],()=>{if(confirm((D.man[i]?'Matikan ':'Nyalakan ')+n+'?'))send('relay,'+i+','+(D.man[i]?0:1))}));c.append(box)});
+  c.append(card('Kipas',D.fan+'%',D.fan/100,D.rpm+' rpm'),card('Pintu',D.door?'TERBUKA':'Tertutup'));
+  const dl=card('DIP & LED',[0,1,2,3].map(i=>D.dip>>i&1?'▮':'▯').join(' '));
+  ['Oranye','Hijau','Biru'].forEach((n,i)=>dl.append(el('small',(D.led>>i&1?'● ':'○ ')+n+'  ')));c.append(dl);
+  const y=$('sys');y.replaceChildren();const g=el('div',null,'g');
+  ['OLED','Joystick','PCF IO','ADS NTC','ADS Api','PWM'].forEach((n,i)=>g.append(card(n,D.dev[i]?'OK':'CEK')));
+  g.append(card('WiFi',D.rssi+' dBm'),card('Menyala',Math.floor(D.up/60)+' mnt',null,'restart: '+D.boot+', I2C reset '+D.bus));
+  const l=el('div',null,'c');l.append(el('b','Riwayat (selama halaman terbuka)'));log.forEach(x=>l.append(el('div',x)));
+  y.append(g,btn('Aktifkan notifikasi browser',false,()=>window.Notification&&Notification.requestPermission()),l);
+  if(!$('graf').hidden)graph();
+}
+function graph(){
+  const g=$('graf');g.replaceChildren();
+  [['Gas tertinggi',0,4095],['Api (ADC tertinggi)',1,26400],['Suhu tertinggi °C',2,80]].forEach(([n,k,max])=>{
+    const box=el('div',null,'c'),cv=el('canvas');cv.width=600;cv.height=160;box.style.marginBottom='10px';box.append(el('b',n),cv);g.append(box);
+    const x=cv.getContext('2d');x.strokeStyle='#5b7cfa';x.lineWidth=2;x.beginPath();
+    hist.forEach((h,i)=>x.lineTo(i*3,155-Math.max(0,Math.min(1,h[k]/max))*150));x.stroke()});
+}
+function settings(S){
+  const root=$('set'),open=[...root.querySelectorAll('details[open]')].map(d=>d.dataset.m);
+  if(root.contains(document.activeElement)&&document.activeElement.tagName==='INPUT')return;
+  root.replaceChildren(el('p','Perubahan langsung berlaku. Agar tetap ada setelah restart, pilih Simpan/Muat > Simpan.','m'));
+  S.forEach(m=>{const d=el('details');d.dataset.m=m.m;d.open=open.includes(String(m.m));d.append(el('summary',m.n));
+    m.i.forEach(([k,label,v,lo,hi,step,opts])=>{const r=el('div',null,'row');r.append(el('span',label));
+      if(v===null)r.append(btn('Jalankan',false,()=>{if(confirm(label+'?'))send('act,'+m.m+','+k)}));
+      else{const i=el(opts?'select':'input');
+        if(opts)opts.forEach((o,n)=>i.add(new Option(o,lo+n)));else{i.type='number';i.min=lo;i.max=hi;i.step='any'}
+        i.value=v;i.onchange=()=>{if(i.value!=='')send('set,'+m.m+','+k+','+Math.round(i.value));i.blur()};r.append(i)}
+      d.append(r)});
+    root.append(d)});
+}
+document.querySelectorAll('nav [data-t]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('nav [data-t]').forEach(x=>{x.classList.toggle('on',x===b);$(x.dataset.t).hidden=x!==b});if(b.dataset.t==='graf')graph()});
+$('go').onclick=()=>{const c={host:$('host').value.trim(),user:$('user').value,pass:$('pass').value,dev:$('dev').value.trim()};
+  if(!c.host)return;if($('keep').checked)localStorage.setItem(KEY,JSON.stringify(c));start(c)};
+$('out').onclick=()=>{localStorage.removeItem(KEY);location.reload()};
+const saved=localStorage.getItem(KEY);if(saved)start(JSON.parse(saved));
+</script></body></html>
