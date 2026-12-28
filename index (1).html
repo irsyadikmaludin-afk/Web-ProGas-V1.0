@@ -1,0 +1,140 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Monitor ESP32-S3</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500;600&family=Barlow+Semi+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#e9eef0;--card:#fff;--tx:#10262d;--mut:#5d757d;--ac:#0b7a8a;--ok:#12805c;--warn:#b86e00;--bad:#c8323c;--line:#d3dee1;color-scheme:light}
+@media(prefers-color-scheme:dark){:root{--bg:#0d1b21;--card:#152a32;--tx:#e6f1f3;--mut:#8fabb3;--ac:#35c2d3;--ok:#35b98a;--warn:#f0a83a;--bad:#f0616b;--line:#27434d;color-scheme:dark}}
+*{box-sizing:border-box;margin:0}
+body{font:15px/1.45 Barlow,system-ui,sans-serif;background:var(--bg);color:var(--tx);padding:14px 14px 90px;max-width:960px;margin:auto}
+h2,h3,.big,#banner b{font-family:'Barlow Semi Condensed',system-ui,sans-serif}
+h3{font-size:18px;margin:18px 2px 8px}small,.m{color:var(--mut)}
+#banner{display:flex;align-items:center;gap:14px;padding:18px;border-radius:22px;background:var(--mut);color:#fff}
+#banner b{font-size:30px;line-height:1.1;display:block}#banner.ok{background:var(--ok)}#banner.bad{background:var(--bad);animation:al 1s infinite alternate}
+@keyframes al{to{filter:brightness(1.25)}}
+.lamp{width:18px;height:18px;border-radius:50%;background:#fff;box-shadow:0 0 0 7px #fff3;flex:none}
+#info{margin:6px 4px}
+.g{display:grid;gap:10px;grid-template-columns:repeat(3,1fr)}.g.two{grid-template-columns:repeat(2,1fr)}
+@media(min-width:720px){.g{grid-template-columns:repeat(5,1fr)}.g.two{grid-template-columns:repeat(4,1fr)}}
+.c,details{background:var(--card);border:1px solid var(--line);border-radius:18px;padding:12px}
+.gauge{text-align:center;padding:10px 6px}.gauge svg{width:100%;max-width:130px}
+.gauge .big{font-size:22px;font-weight:700;fill:var(--tx)}.gauge span{display:block;font-weight:600}
+.big{display:block;font-size:26px;font-weight:700}
+button,input,select{font:inherit;border-radius:12px;border:1px solid var(--line);background:var(--card);color:var(--tx);padding:10px 12px}
+button{cursor:pointer;font-weight:600}button:active{transform:scale(.97)}:focus-visible{outline:3px solid var(--ac);outline-offset:2px}
+.on{background:var(--ac);border-color:var(--ac);color:#fff}
+.relay{display:flex;justify-content:space-between;align-items:center;gap:8px}.relay.live{border-color:var(--ac);box-shadow:inset 4px 0 var(--ac)}
+.sw{width:54px;height:30px;padding:0;border-radius:30px;background:var(--line);position:relative;flex:none}
+.sw::after{content:'';position:absolute;top:3px;left:3px;width:22px;height:22px;border-radius:50%;background:#fff;transition:left .2s}
+.sw.on{background:var(--ac)}.sw.on::after{left:27px}
+.fan{width:56px;height:56px;fill:var(--ac)}.spin{animation:sp linear infinite;transform-origin:50% 50%}@keyframes sp{to{transform:rotate(360deg)}}
+.leds i{display:inline-block;width:16px;height:16px;border-radius:50%;margin:8px 8px 0 0;background:var(--line)}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;justify-content:center;gap:6px;padding:10px 8px calc(10px + env(safe-area-inset-bottom));background:var(--card);border-top:1px solid var(--line);z-index:2}
+nav button{flex:1;max-width:160px;border:0;padding:11px 2px;font-size:14px}
+.row{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--line)}
+.row input,.row select{width:140px}details{margin-bottom:8px}summary{font-weight:600;cursor:pointer;font-size:17px;padding:4px}
+canvas{width:100%;height:170px;margin-top:6px}#login{max-width:380px;margin:40px auto;padding:22px;display:grid;gap:12px}[hidden]{display:none!important}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style></head><body>
+<div id="login" class="c"><h2>Monitor ESP32-S3</h2>
+<input id="host" placeholder="Host broker (tanpa https://)" value="edf342f2.aka.ap-southeast-1.emqxsl.com"><input id="user" placeholder="Username MQTT">
+<input id="pass" type="password" placeholder="Password MQTT"><input id="dev" value="monitor1" placeholder="Device ID">
+<label><input type="checkbox" id="keep"> Ingat di perangkat ini</label><button class="on" id="go">Hubungkan</button></div>
+<main id="app" hidden>
+<div id="banner"><i class="lamp"></i><div><b id="state">Menghubungkan...</b><span id="sub"></span></div></div>
+<p class="m" id="info"></p>
+<nav><button data-t="home" class="on">Beranda</button><button data-t="graf">Grafik</button><button data-t="set">Atur</button><button data-t="sys">Perangkat</button><button id="out">Keluar</button></nav>
+<section id="home"><h3>Sensor</h3><div class="g" id="sens"></div><h3>Kendali</h3><div class="g two" id="ctl"></div><h3>Status alat</h3><div class="g two" id="st"></div></section>
+<section id="graf" hidden></section><section id="set" hidden></section><section id="sys" hidden></section>
+</main>
+<script src="https://cdn.jsdelivr.net/npm/mqtt@5.10.4/dist/mqtt.min.js"></script>
+<script>
+const $=i=>document.getElementById(i), KEY='monitor-login';
+let cl,base,D,seen=0,online=false,hist=[],log=[],lastEv='';
+const el=(tag,text,cls)=>{const e=document.createElement(tag);if(text!=null)e.textContent=text;if(cls)e.className=cls;return e};
+const send=m=>{if(cl&&cl.connected&&online)cl.publish(base+'cmd',m,{qos:1,retain:false});else alert('Alat sedang offline')};
+function start(c){
+  $('login').hidden=true;$('app').hidden=false;base='monitor/'+c.dev+'/';
+  cl=mqtt.connect('wss://'+c.host+':8084/mqtt',{username:c.user,password:c.pass,clientId:'web-'+Math.random().toString(16).slice(2),reconnectPeriod:4000});
+  cl.on('connect',()=>{cl.subscribe(base+'#',()=>{ping();setTimeout(()=>{if(online)send('hello')},1500)});head()});
+  cl.on('close',head);cl.on('error',e=>{$('info').textContent='Gagal: '+e.message});
+  cl.on('message',(t,p,pk)=>{const s=String(p),k=t.slice(base.length);
+    if(k==='status'){online=s==='online';head()}
+    if(k==='cfg')settings(JSON.parse(s));
+    if(k==='tele'){D=JSON.parse(s);if(!pk.retain){seen=Date.now();record()}render();head()}});
+}
+function ping(){if(cl&&cl.connected&&online&&!document.hidden)cl.publish(base+'cmd','ping')}
+setInterval(ping,20000);setInterval(()=>{if(cl)head()},3000);
+function head(){
+  const fresh=online&&seen&&Date.now()-seen<50000, b=$('banner');
+  $('state').textContent=!cl.connected?'Menghubungkan...':!online?'Alat offline':!fresh?'Menunggu data':D.ev;
+  $('sub').textContent=fresh?(D.door?'Pintu terbuka':'Pintu tertutup')+', kipas '+D.fan+'%':'';
+  b.className=fresh?((D.gl||D.fl||D.hl||D.ev==='GANGGUAN')?'bad':'ok'):'';
+  $('info').textContent=seen?'Data terakhir '+new Date(seen).toLocaleTimeString('id-ID'):'';
+}
+function record(){
+  hist.push([Math.max(...D.gas),Math.max(...D.api),Math.max(...D.t.filter(x=>x!=null),0)]);if(hist.length>200)hist.shift();
+  if(D.ev!==lastEv){log.unshift(new Date().toLocaleTimeString('id-ID')+'  '+D.ev);log.length=Math.min(log.length,30);
+    if((D.gl||D.fl||D.hl)&&window.Notification&&Notification.permission==='granted')new Notification('Monitor: '+D.ev);lastEv=D.ev}
+}
+function card(title,value,note){const c=el('div',null,'c');c.append(el('small',title),el('span',value,'big'));if(note)c.append(el('small',note));return c}
+function btn(text,on,fn){const b=el('button',text,on?'on':'');b.onclick=fn;return b}
+function svg(html,view,cls){const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox',view);if(cls)s.setAttribute('class',cls);s.innerHTML=html;return s}
+function gauge(name,text,frac,note,alarm){
+  const f=Math.max(0,Math.min(1,frac||0)),col=alarm?'var(--bad)':f>=.8?'var(--warn)':'var(--ac)',arc='M18 82A45 45 0 1 1 82 82';
+  const c=el('div',null,'c gauge');
+  c.append(svg('<path d="'+arc+'" fill="none" stroke="var(--line)" stroke-width="10" stroke-linecap="round"/><path d="'+arc+'" pathLength="100" fill="none" stroke="'+col+'" stroke-width="10" stroke-linecap="round" stroke-dasharray="'+f*100+' 100" opacity="'+(f?1:0)+'"/><text class="big" x="50" y="57" text-anchor="middle">'+text+'</text>','0 0 100 92'),el('span',name),el('small',note));
+  return c}
+function render(){
+  const s=$('sens');s.replaceChildren();
+  D.gas.forEach((v,i)=>s.append(gauge('Gas '+(i+1),v<0?'--':v,v/D.lg[i],'batas '+D.lg[i],D.gl&&D.gs>>i&1)));
+  D.api.forEach((v,i)=>s.append(gauge('Api '+(i+1),v<0?'--':v,v/26400,'batas '+D.la[i],D.fl&&D.as>>i&1)));
+  ['Suhu dalam','Suhu luar','NTC 1','NTC 2','NTC 3'].forEach((n,i)=>{const v=D.t[i];s.append(gauge(n,v==null?'--':v+'°',v/D.lt[i],i<2&&D.h[i]!=null?'lembap '+D.h[i]+'%':'batas '+D.lt[i]+'°',v!=null&&v>=D.lt[i]))});
+  const c=$('ctl');c.replaceChildren();
+  ['Valve (CH1)','Alarm (CH2)','Pintu (CH3)','Cadangan (CH4)'].forEach((n,i)=>{
+    const box=el('div',null,'c relay'+(D.relay[i]?' live':'')),txt=el('div'),sw=btn('',D.man[i],()=>{if(confirm((D.man[i]?'Matikan ':'Nyalakan ')+n+'?'))send('relay,'+i+','+(D.man[i]?0:1))});
+    sw.classList.add('sw');sw.setAttribute('aria-label','Saklar manual '+n);
+    txt.append(el('b',n),el('br'),el('small',i===2&&D.left?'kunci lagi '+D.left+' dtk':D.relay[i]?'relay aktif':'relay mati'));box.append(txt,sw);c.append(box)});
+  const st=$('st');st.replaceChildren();
+  const fan=card('Kipas',D.fan+'%',D.rpm+' rpm'),ic=svg('<g class="'+(D.fan?'spin':'')+'" style="animation-duration:'+(D.fan?120/D.fan:0)+'s">'+[0,120,240].map(a=>'<path transform="rotate('+a+' 25 25)" d="M25 24C16 14 22 3 31 6S34 20 25 24Z"/>').join('')+'<circle cx="25" cy="25" r="5"/></g>','0 0 50 50','fan');
+  fan.append(el('br'),ic);
+  const leds=card('LED dan DIP',[0,1,2,3].map(i=>D.dip>>i&1?'▮':'▯').join(' ')),row=el('div',null,'leds');
+  ['#f59a23','#2fbf71','#3b82f6'].forEach((col,i)=>{const l=el('i');if(D.led>>i&1){l.style.background=col;l.style.boxShadow='0 0 10px '+col}row.append(l)});leds.append(row);
+  st.append(fan,card('Pintu',D.door?'Terbuka':'Tertutup',D.left?'solenoid aktif':'solenoid mati'),leds);
+  const y=$('sys');y.replaceChildren(el('h3','Modul'));const g=el('div',null,'g two');
+  ['OLED','Joystick','PCF IO','ADS NTC','ADS Api','PWM'].forEach((n,i)=>g.append(card(n,D.dev[i]?'✓ Baik':'✗ Cek')));
+  g.append(card('Sinyal WiFi',D.rssi+' dBm'),card('Menyala',Math.floor(D.up/60)+' mnt','restart: '+D.boot+', I2C reset '+D.bus));
+  const l=el('div',null,'c');l.append(el('b','Riwayat selama halaman terbuka'));log.forEach(x=>l.append(el('div',x)));
+  y.append(g,el('h3','Riwayat'),l,btn('Aktifkan notifikasi',false,()=>window.Notification&&Notification.requestPermission()));
+  if(!$('graf').hidden)graph();
+}
+function graph(){
+  const g=$('graf');g.replaceChildren();
+  [['Gas tertinggi',0,4095],['Api, nilai ADC tertinggi',1,26400],['Suhu tertinggi (°C)',2,80]].forEach(([n,k,max])=>{
+    g.append(el('h3',n));const box=el('div',null,'c'),cv=el('canvas');cv.width=600;cv.height=170;
+    box.append(el('small',hist.length?'sekarang '+hist[hist.length-1][k]+', skala 0–'+max:'menunggu data'),cv);g.append(box);
+    const x=cv.getContext('2d'),css=getComputedStyle(document.body),ac=css.getPropertyValue('--ac').trim();
+    x.strokeStyle=css.getPropertyValue('--line').trim();for(let j=0;j<5;j++){x.beginPath();x.moveTo(0,5+j*40);x.lineTo(600,5+j*40);x.stroke()}
+    if(hist.length<2)return;
+    const px=i=>i*600/(hist.length-1),py=v=>165-Math.max(0,Math.min(1,v/max))*160;
+    x.beginPath();hist.forEach((h,i)=>x.lineTo(px(i),py(h[k])));x.strokeStyle=ac;x.lineWidth=3;x.stroke();
+    x.lineTo(600,170);x.lineTo(0,170);x.fillStyle=ac;x.globalAlpha=.15;x.fill()});
+}
+function settings(S){
+  const root=$('set'),open=[...root.querySelectorAll('details[open]')].map(d=>d.dataset.m);
+  if(root.contains(document.activeElement)&&document.activeElement.tagName==='INPUT')return;
+  root.replaceChildren(el('p','Perubahan langsung berlaku. Agar tetap ada setelah restart, pilih Simpan/Muat > Simpan.','m'));
+  S.forEach(m=>{const d=el('details');d.dataset.m=m.m;d.open=open.includes(String(m.m));d.append(el('summary',m.n));
+    m.i.forEach(([k,label,v,lo,hi,step,opts])=>{const r=el('div',null,'row');r.append(el('span',label));
+      if(v===null)r.append(btn('Jalankan',false,()=>{if(confirm(label+'?'))send('act,'+m.m+','+k)}));
+      else{const i=el(opts?'select':'input');
+        if(opts)opts.forEach((o,n)=>i.add(new Option(o,lo+n)));else{i.type='number';i.min=lo;i.max=hi;i.step='any'}
+        i.value=v;i.onchange=()=>{if(i.value!=='')send('set,'+m.m+','+k+','+Math.round(i.value));i.blur()};r.append(i)}
+      d.append(r)});
+    root.append(d)});
+}
+document.querySelectorAll('nav [data-t]').forEach(b=>b.onclick=()=>{
+  document.querySelectorAll('nav [data-t]').forEach(x=>{x.classList.toggle('on',x===b);$(x.dataset.t).hidden=x!==b});if(b.dataset.t==='graf')graph()});
+$('go').onclick=()=>{const c={host:$('host').value.trim(),user:$('user').value,pass:$('pass').value,dev:$('dev').value.trim()};
+  if(!c.host)return;if($('keep').checked)localStorage.setItem(KEY,JSON.stringify(c));start(c)};
+$('out').onclick=()=>{localStorage.removeItem(KEY);location.reload()};
+const saved=localStorage.getItem(KEY);if(saved)start(JSON.parse(saved));
+</script></body></html>
